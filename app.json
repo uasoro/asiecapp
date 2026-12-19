@@ -34,6 +34,16 @@
         }
       ],
       "expo-document-picker"
-    ]
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "a89aacbc-fb34-4240-a1bc-99b6a5bd1ec5"
+      }
+    }
   }
 }
