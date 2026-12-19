@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseScheduleHtml } from './parser';
 import { mergeRollingCache } from '../storage/rollingCache';
+import { compareVersions } from '../utils/updates';
 import type { ScheduleCache } from '../types';
 
 const SAMPLE_HTML = `
@@ -110,4 +111,13 @@ test('mergeRollingCache preserves past archive and overwrites current/future day
   assert.equal(merged.days['2026-12-16'][0].subject, 'Компьютерные сети');
   assert.equal(merged.days['2026-12-18'][0].subject, 'Обновлённые базы данных');
   assert.equal(merged.days['2026-12-19'], undefined);
+});
+
+test('compareVersions handles v-prefixes and multi-digit segments', () => {
+  assert.equal(compareVersions('0.2.0', 'v0.2.0'), 0);
+  assert.ok(compareVersions('0.2.0', 'v0.2.1') > 0);
+  assert.ok(compareVersions('0.2.0', 'v0.10.0') > 0);
+  assert.ok(compareVersions('0.2.0', '1.0.0') > 0);
+  assert.ok(compareVersions('0.2.0', 'v0.1.3') < 0);
+  assert.equal(compareVersions('0.2.0', 'v.0.2.0'), 0);
 });

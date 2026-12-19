@@ -7,7 +7,11 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppProvider, useAppContext } from '../context/AppContext';
 
 function RootShell() {
-  const { theme, isDark } = useAppContext();
+  const { theme, isDark, isHydrated } = useAppContext();
+
+  if (!isHydrated) {
+    return null;
+  }
 
   return (
     <PaperProvider theme={theme}>

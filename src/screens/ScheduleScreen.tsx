@@ -51,6 +51,8 @@ export function ScheduleScreen() {
     scheduleCache,
     isOffline,
     isSyncing,
+    syncWarningMessage,
+    dismissSyncWarning,
     importantSet,
     plans,
     distinctSubjects,
@@ -300,6 +302,43 @@ export function ScheduleScreen() {
           ]}
         />
       </View>
+
+      {/* Dismissible VPN / college site unavailable banner */}
+      {syncWarningMessage ? (
+        <View style={styles.warningWrap}>
+          <Surface
+            elevation={0}
+            style={[
+              styles.warningBanner,
+              { backgroundColor: theme.colors.errorContainer },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="wifi-alert"
+              size={20}
+              color={theme.colors.onErrorContainer}
+              style={styles.warningIcon}
+            />
+            <Text
+              variant="bodySmall"
+              style={[
+                styles.warningText,
+                { color: theme.colors.onErrorContainer },
+              ]}
+            >
+              {syncWarningMessage}
+            </Text>
+            <IconButton
+              icon="close"
+              size={18}
+              iconColor={theme.colors.onErrorContainer}
+              onPress={dismissSyncWarning}
+              accessibilityLabel="Закрыть предупреждение"
+              style={styles.warningCloseBtn}
+            />
+          </Surface>
+        </View>
+      ) : null}
 
       {mode === 'today' ? (
         <View style={styles.modeBody}>
@@ -699,6 +738,29 @@ const styles = StyleSheet.create({
   segmentedWrap: {
     paddingHorizontal: SPACING.sm,
     marginBottom: SPACING.xs,
+  },
+  warningWrap: {
+    paddingHorizontal: SPACING.sm,
+    marginBottom: SPACING.xs,
+  },
+  warningBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: RADIUS.card,
+    paddingLeft: 12,
+    paddingRight: 4,
+    paddingVertical: 6,
+    gap: 8,
+  },
+  warningIcon: {
+    marginTop: 1,
+  },
+  warningText: {
+    flex: 1,
+    lineHeight: 18,
+  },
+  warningCloseBtn: {
+    margin: 0,
   },
   modeBody: {
     flex: 1,

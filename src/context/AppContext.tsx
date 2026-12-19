@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { useColorScheme } from 'react-native';
+import { Appearance, Platform, useColorScheme } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import {
+  COLLEGE_UNAVAILABLE_MESSAGE,
   getDistinctSubjectsFromCache,
   loadScheduleCache,
   syncScheduleWithRollingCache,
@@ -37,6 +38,8 @@ interface AppContextValue {
   isOffline: boolean;
   isSyncing: boolean;
   syncError: string | null;
+  syncWarningMessage: string | null;
+  dismissSyncWarning: () => void;
   importantLessonIds: string[];
   importantSet: Set<string>;
   plans: PlanItem[];
@@ -68,12 +71,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isOffline, setIsOffline] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncWarningMessage, setSyncWarningMessage] = useState<string | null>(null);
   const [importantLessonIds, setImportantLessonIds] = useState<string[]>([]);
   const [plans, setPlans] = useState<PlanItem[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
   useEffect(() => {
     configureNotificationHandler();
+  }, []);
+
+  const dismissSyncWarning = useCallback(() => {
+    setSyncWarningMessage(null);
   }, []);
 
   const refreshSchedule = useCallback(async () => {
@@ -83,6 +91,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setScheduleCache(result.cache);
       setIsOffline(result.isOffline);
       setSyncError(result.errorMessage);
+      if (result.isOffline) {
+        setSyncWarningMessage(COLLEGE_UNAVAILABLE_MESSAGE);
+      } else {
+        setSyncWarningMessage(null);
+      }
       return { ok: !result.isOffline, error: result.errorMessage };
     } finally {
       setIsSyncing(false);
@@ -114,6 +127,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       active = false;
     };
   }, [refreshSchedule]);
+
+  // Sync native color scheme once settings are hydrated so system bars match chosen theme
+  useEffect(() => {
+    if (!isHydrated || Platform.OS === 'web') return;
+    try {
+      Appearance.setColorScheme(
+        settings.themeMode === 'system' ? 'unspecified' : settings.themeMode
+      );
+    } catch {
+      // Ignore unsupported environments
+    }
+  }, [isHydrated, settings.themeMode]);
 
   // Keep scheduled local notifications in sync whenever relevant state updates
   useEffect(() => {
@@ -281,6 +306,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isOffline,
       isSyncing,
       syncError,
+      syncWarningMessage,
+      dismissSyncWarning,
       importantLessonIds,
       importantSet,
       plans,
@@ -306,6 +333,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isOffline,
       isSyncing,
       syncError,
+      syncWarningMessage,
+      dismissSyncWarning,
       importantLessonIds,
       importantSet,
       plans,

@@ -1,9 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  KeyboardAvoidingView,
+  Keyboard,
   type LayoutChangeEvent,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -33,6 +32,15 @@ interface BottomSheetModalProps {
   children: React.ReactNode;
   maxHeightPercent?: number;
   contentStyle?: ViewStyle;
+  /**
+   * Moves the sheet smoothly upward immediately when a text input is focused
+   * (in sync with the keyboard slide-up instead of waiting for late keyboardDidShow).
+   */
+  keyboardActive?: boolean;
+  /**
+   * Desired vertical lift in dp when `keyboardActive` is true (clamped safely below the status bar).
+   */
+  keyboardLift?: number;
 }
 
 export function BottomSheetModal({
@@ -41,6 +49,8 @@ export function BottomSheetModal({
   children,
   maxHeightPercent = 88,
   contentStyle,
+  keyboardActive = false,
+  keyboardLift = 96,
 }: BottomSheetModalProps) {
   const theme = useAppTheme();
   const insets = useSafeAreaInsets();
@@ -57,22 +67,74 @@ export function BottomSheetModal({
 
   const isClosingRef = useRef(false);
   const translateY = useSharedValue(windowHeight);
+  const keyboardShiftY = useSharedValue(0);
   const backdropProgress = useSharedValue(0);
   const sheetHeight = useSharedValue(Math.round(windowHeight * 0.55));
 
+  const handleLayout = useCallback(
+    (e: LayoutChangeEvent) => {
+      const h = e.nativeEvent.layout.height;
+      if (h > 0) {
+        sheetHeight.set(h);
+      }
+    },
+    [sheetHeight]
+  );
+
+  // Immediately glide up/down in parallel with the OS keyboard animation (no late jump)
+  useEffect(() => {
+    if (!rendered || isClosingRef.current) return;
+
+    if (keyboardActive) {
+      const measuredSheetH = sheetHeight.get();
+      const sheetTopY = windowHeight - measuredSheetH;
+      const maxLiftToTop = Math.max(0, sheetTopY - insets.top - 16);
+      const lift = Math.min(Math.max(0, keyboardLift), maxLiftToTop);
+      keyboardShiftY.set(
+        withTiming(-lift, {
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+        })
+      );
+    } else {
+      keyboardShiftY.set(
+        withTiming(0, {
+          duration: 210,
+          easing: Easing.out(Easing.cubic),
+        })
+      );
+    }
+  }, [rendered, keyboardActive, keyboardLift, windowHeight, insets.top, sheetHeight, keyboardShiftY]);
+
+  // Also gently lower if the user dismisses the keyboard via Android system Back/chevron
+  useEffect(() => {
+    if (!rendered) return;
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+      keyboardShiftY.set(
+        withTiming(0, {
+          duration: 200,
+          easing: Easing.out(Easing.cubic),
+        })
+      );
+    });
+    return () => hideSub.remove();
+  }, [rendered, keyboardShiftY]);
+
   const animateIn = useCallback(() => {
     isClosingRef.current = false;
+    keyboardShiftY.set(0);
     backdropProgress.set(
       withTiming(1, { duration: 220, easing: Easing.out(Easing.cubic) })
     );
     translateY.set(
       withTiming(0, { duration: 260, easing: Easing.out(Easing.cubic) })
     );
-  }, [backdropProgress, translateY]);
+  }, [backdropProgress, keyboardShiftY, translateY]);
 
   const finishClose = useCallback(
     (notifyDismiss: boolean) => {
       isClosingRef.current = false;
+      keyboardShiftY.set(0);
       setRendered(false);
       translateY.set(windowHeight);
       backdropProgress.set(0);
@@ -80,13 +142,14 @@ export function BottomSheetModal({
         onDismiss();
       }
     },
-    [backdropProgress, onDismiss, translateY, windowHeight]
+    [backdropProgress, keyboardShiftY, onDismiss, translateY, windowHeight]
   );
 
   const animateOut = useCallback(
     (notifyDismiss: boolean) => {
       if (isClosingRef.current) return;
       isClosingRef.current = true;
+      Keyboard.dismiss();
       const targetY = Math.max(sheetHeight.get(), 320) + 48;
 
       backdropProgress.set(
@@ -118,16 +181,6 @@ export function BottomSheetModal({
   const requestClose = useCallback(() => {
     animateOut(true);
   }, [animateOut]);
-
-  const handleLayout = useCallback(
-    (e: LayoutChangeEvent) => {
-      const h = e.nativeEvent.layout.height;
-      if (h > 0) {
-        sheetHeight.set(h);
-      }
-    },
-    [sheetHeight]
-  );
 
   const handlePanGesture = usePanGesture({
     activeOffsetY: 6,
@@ -162,7 +215,7 @@ export function BottomSheetModal({
   }));
 
   const sheetAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: translateY.value }],
+    transform: [{ translateY: translateY.value + keyboardShiftY.value }],
   }));
 
   const maxSheetHeight = Math.round(windowHeight * (maxHeightPercent / 100));
@@ -185,49 +238,43 @@ export function BottomSheetModal({
           <Animated.View style={[styles.backdrop, backdropAnimatedStyle]} />
         </Pressable>
 
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.keyboardWrap}
-          pointerEvents="box-none"
+        <Animated.View
+          onLayout={handleLayout}
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: theme.colors.surfaceContainerLow,
+              maxHeight: maxSheetHeight,
+            },
+            sheetAnimatedStyle,
+          ]}
         >
-          <Animated.View
-            onLayout={handleLayout}
-            style={[
-              styles.sheet,
+          <GestureDetector gesture={handlePanGesture}>
+            <View style={styles.handleZone}>
+              <View
+                style={[
+                  styles.handle,
+                  { backgroundColor: theme.colors.outline },
+                ]}
+              />
+            </View>
+          </GestureDetector>
+
+          <ScrollView
+            bounces={false}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={[
+              styles.scrollContent,
               {
-                backgroundColor: theme.colors.surfaceContainerLow,
-                maxHeight: maxSheetHeight,
+                paddingBottom: Math.max(insets.bottom, SPACING.md) + SPACING.xs,
               },
-              sheetAnimatedStyle,
+              contentStyle,
             ]}
           >
-            <GestureDetector gesture={handlePanGesture}>
-              <View style={styles.handleZone}>
-                <View
-                  style={[
-                    styles.handle,
-                    { backgroundColor: theme.colors.outline },
-                  ]}
-                />
-              </View>
-            </GestureDetector>
-
-            <ScrollView
-              bounces={false}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-              contentContainerStyle={[
-                styles.scrollContent,
-                {
-                  paddingBottom: Math.max(insets.bottom, SPACING.md) + SPACING.xs,
-                },
-                contentStyle,
-              ]}
-            >
-              {children}
-            </ScrollView>
-          </Animated.View>
-        </KeyboardAvoidingView>
+            {children}
+          </ScrollView>
+        </Animated.View>
       </GestureHandlerRootView>
     </Modal>
   );
@@ -241,10 +288,6 @@ const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: '#000000',
-  },
-  keyboardWrap: {
-    flex: 1,
-    justifyContent: 'flex-end',
   },
   sheet: {
     width: '100%',

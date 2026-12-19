@@ -1,7 +1,7 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import {
   Button,
   Chip,
@@ -14,6 +14,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MD3Switch } from '../components/MD3Switch';
 import { TimePickerDialog } from '../components/TimePickerDialog';
+import { APP_VERSION, GITHUB_REPO_URL } from '../constants/version';
 import { useAppContext } from '../context/AppContext';
 import { COLOR_PRESETS, RADIUS, SPACING } from '../theme/presets';
 import type {
@@ -24,6 +25,7 @@ import type {
   TimeOfDay,
 } from '../types';
 import { formatTimeOfDay } from '../utils/dates';
+import { checkForAppUpdate, type UpdateCheckResult } from '../utils/updates';
 
 type TimeTarget = 'once' | 'evening' | 'morning' | null;
 
@@ -46,8 +48,29 @@ export function SettingsScreen() {
   const [timeTarget, setTimeTarget] = useState<TimeTarget>(null);
   const [snackbarMsg, setSnackbarMsg] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<'export' | 'import' | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
 
   const showToast = (msg: string) => setSnackbarMsg(msg);
+
+  const openExternalUrl = async (url: string) => {
+    try {
+      await Linking.openURL(url);
+    } catch {
+      showToast('Не удалось открыть ссылку');
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setCheckingUpdates(true);
+    try {
+      const result = await checkForAppUpdate();
+      setUpdateResult(result);
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
 
   const handleForceRefresh = async () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -169,55 +192,48 @@ export function SettingsScreen() {
 
           <Divider style={styles.divider} />
 
-          <Text variant="labelLarge" style={styles.label}>
-            Палитра Material You
-          </Text>
-          <View style={styles.presetsGrid}>
-            {PRESET_LIST.map((preset) => {
-              const selected = settings.colorPreset === preset.id;
-              return (
-                <Pressable
-                  key={preset.id}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    void updateSettings((prev) => ({
-                      ...prev,
-                      colorPreset: preset.id as ColorPresetId,
-                    }));
-                  }}
-                >
-                  <Surface
-                    elevation={0}
+          <View style={styles.colorRow}>
+            <Text variant="labelLarge" style={styles.colorLabel}>
+              Цвет
+            </Text>
+            <View style={styles.swatchesRow}>
+              {PRESET_LIST.map((preset) => {
+                const selected = settings.colorPreset === preset.id;
+                return (
+                  <Pressable
+                    key={preset.id}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      void updateSettings((prev) => ({
+                        ...prev,
+                        colorPreset: preset.id as ColorPresetId,
+                      }));
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={preset.label}
+                    accessibilityState={{ selected }}
+                    hitSlop={6}
                     style={[
-                      styles.presetChip,
-                      {
-                        backgroundColor: selected
-                          ? theme.colors.primaryContainer
-                          : theme.colors.surfaceContainerHigh,
+                      styles.swatchRing,
+                      selected && {
+                        borderColor: preset.previewColor,
+                        borderWidth: 1.5,
                       },
                     ]}
                   >
                     <View
                       style={[
-                        styles.presetDot,
-                        { backgroundColor: preset.previewColor },
+                        styles.swatchDot,
+                        {
+                          backgroundColor: preset.previewColor,
+                          opacity: selected ? 1 : 0.7,
+                        },
                       ]}
                     />
-                    <Text
-                      variant="labelLarge"
-                      style={{
-                        color: selected
-                          ? theme.colors.onPrimaryContainer
-                          : theme.colors.onSurface,
-                        fontWeight: selected ? '700' : '500',
-                      }}
-                    >
-                      {preset.label}
-                    </Text>
-                  </Surface>
-                </Pressable>
-              );
-            })}
+                  </Pressable>
+                );
+              })}
+            </View>
           </View>
         </Surface>
 
@@ -423,6 +439,130 @@ export function SettingsScreen() {
           </View>
         </Surface>
 
+        {/* About & Updates */}
+        <Text variant="titleMedium" style={styles.sectionTitle}>
+          О приложении
+        </Text>
+        <Surface
+          elevation={0}
+          style={[
+            styles.card,
+            { backgroundColor: theme.colors.surfaceContainer },
+          ]}
+        >
+          {updateResult?.status === 'update_available' ? (
+            <Surface
+              elevation={0}
+              style={[
+                styles.updateBox,
+                { backgroundColor: theme.colors.primaryContainer },
+              ]}
+            >
+              <View style={styles.updateHeaderRow}>
+                <MaterialCommunityIcons
+                  name="arrow-up-circle-outline"
+                  size={20}
+                  color={theme.colors.onPrimaryContainer}
+                />
+                <Text
+                  variant="titleSmall"
+                  style={{
+                    color: theme.colors.onPrimaryContainer,
+                    fontWeight: '700',
+                  }}
+                >
+                  Доступна версия v{updateResult.latestVersion}
+                </Text>
+              </View>
+              <Text
+                variant="bodySmall"
+                style={{ color: theme.colors.onPrimaryContainer }}
+              >
+                Посмотреть изменения и скачать:
+              </Text>
+              <Pressable
+                onPress={() => void openExternalUrl(updateResult.releaseUrl)}
+              >
+                <Text
+                  variant="bodySmall"
+                  style={[
+                    styles.releaseLink,
+                    { color: theme.colors.primary },
+                  ]}
+                >
+                  {updateResult.releaseUrl}
+                </Text>
+              </Pressable>
+            </Surface>
+          ) : (
+            <View style={styles.updateSection}>
+              <Button
+                mode="outlined"
+                icon="update"
+                loading={checkingUpdates}
+                disabled={checkingUpdates}
+                onPress={() => void handleCheckUpdates()}
+                style={styles.actionBtn}
+              >
+                Проверить обновления
+              </Button>
+
+              {updateResult?.status === 'up_to_date' && (
+                <Text
+                  variant="bodySmall"
+                  style={[
+                    styles.updateStatusText,
+                    { color: theme.colors.onSurfaceVariant },
+                  ]}
+                >
+                  Установлена последняя версия ({APP_VERSION})
+                </Text>
+              )}
+
+              {updateResult?.status === 'error' && (
+                <Text
+                  variant="bodySmall"
+                  style={[
+                    styles.updateStatusText,
+                    { color: theme.colors.error },
+                  ]}
+                >
+                  {updateResult.message}
+                </Text>
+              )}
+            </View>
+          )}
+
+          <Divider style={styles.divider} />
+
+          <Pressable
+            onPress={() => void openExternalUrl(GITHUB_REPO_URL)}
+            style={styles.repoRow}
+          >
+            <MaterialCommunityIcons
+              name="github"
+              size={22}
+              color={theme.colors.onSurface}
+            />
+            <View style={styles.repoTextWrap}>
+              <Text variant="titleSmall" style={styles.repoTitle}>
+                GitHub
+              </Text>
+              <Text
+                variant="bodySmall"
+                style={{ color: theme.colors.onSurfaceVariant }}
+              >
+                github.com/uasoro/asiecapp
+              </Text>
+            </View>
+            <MaterialCommunityIcons
+              name="open-in-new"
+              size={18}
+              color={theme.colors.onSurfaceVariant}
+            />
+          </Pressable>
+        </Surface>
+
         <Text
           variant="labelSmall"
           style={[
@@ -430,7 +570,7 @@ export function SettingsScreen() {
             { color: theme.colors.onSurfaceVariant },
           ]}
         >
-          asiecapp v.0.1.3
+          asiecapp v.{APP_VERSION}
         </Text>
       </ScrollView>
 
@@ -485,23 +625,31 @@ const styles = StyleSheet.create({
   divider: {
     marginVertical: SPACING.xs,
   },
-  presetsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: SPACING.xs,
-  },
-  presetChip: {
+  colorRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.xs,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: RADIUS.pill,
+    justifyContent: 'space-between',
+    paddingVertical: 4,
   },
-  presetDot: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
+  colorLabel: {
+    fontWeight: '600',
+  },
+  swatchesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  swatchRing: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  swatchDot: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
   },
   switchRow: {
     flexDirection: 'row',
@@ -542,6 +690,39 @@ const styles = StyleSheet.create({
   },
   actionBtn: {
     borderRadius: RADIUS.card,
+  },
+  updateSection: {
+    gap: SPACING.xs,
+  },
+  updateStatusText: {
+    textAlign: 'center',
+  },
+  updateBox: {
+    borderRadius: RADIUS.card,
+    padding: 12,
+    gap: 6,
+  },
+  updateHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.xs,
+  },
+  releaseLink: {
+    fontWeight: '600',
+    textDecorationLine: 'underline',
+  },
+  repoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 4,
+  },
+  repoTextWrap: {
+    flex: 1,
+    gap: 2,
+  },
+  repoTitle: {
+    fontWeight: '600',
   },
   versionFooter: {
     textAlign: 'center',

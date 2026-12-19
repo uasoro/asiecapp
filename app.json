@@ -3,7 +3,7 @@
     "name": "asiecapp",
     "slug": "asiecapp",
     "scheme": "asiecapp",
-    "version": "0.1.3",
+    "version": "0.2.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -12,16 +12,9 @@
     },
     "android": {
       "package": "ru.asiec.ssa251",
-      "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
-      },
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png",
       "bundler": "metro"
     },
     "plugins": [
@@ -33,7 +26,8 @@
           "color": "#0061A4"
         }
       ],
-      "expo-document-picker"
+      "expo-document-picker",
+      "./plugins/withArm64Only"
     ],
     "extra": {
       "router": {

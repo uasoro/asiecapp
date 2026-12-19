@@ -1,6 +1,6 @@
 {
   "name": "asiecapp",
-  "version": "0.1.3",
+  "version": "0.2.2",
   "main": "expo-router/entry",
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",
@@ -39,7 +39,7 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "test": "tsc --ignoreConfig --noCheck --module commonjs --esModuleInterop --target es2022 --outDir .test-dist src/api/parser.test.ts src/api/parser.ts src/utils/dates.ts src/storage/rollingCache.ts && node --test .test-dist/api/parser.test.js; EXIT=$?; rm -rf .test-dist; exit $EXIT"
+    "test": "tsc --ignoreConfig --noCheck --module commonjs --esModuleInterop --target es2022 --outDir .test-dist src/api/parser.test.ts src/api/parser.ts src/utils/dates.ts src/storage/rollingCache.ts src/utils/updates.ts src/constants/version.ts && node --test .test-dist/api/parser.test.js; EXIT=$?; rm -rf .test-dist; exit $EXIT"
   },
   "private": true
 }

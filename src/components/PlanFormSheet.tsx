@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Keyboard, ScrollView, StyleSheet, View } from 'react-native';
 import { Button, Chip, SegmentedButtons, Surface, Text, TextInput } from 'react-native-paper';
 import { RADIUS, SPACING, useAppTheme } from '../theme/presets';
 import type { PlanCategory } from '../types';
@@ -36,9 +36,12 @@ interface PlanFormSheetProps {
 function PlanFormBody({
   initialValues,
   subjects,
+  onInputFocusChange,
   onDismiss,
   onSave,
-}: Omit<PlanFormSheetProps, 'visible'>) {
+}: Omit<PlanFormSheetProps, 'visible'> & {
+  onInputFocusChange: (focused: boolean) => void;
+}) {
   const theme = useAppTheme();
   const [title, setTitle] = useState(initialValues?.title ?? '');
   const [description, setDescription] = useState(initialValues?.description ?? '');
@@ -79,6 +82,8 @@ function PlanFormBody({
           label="Название *"
           placeholder="Например: Сдать лабораторную №3"
           value={title}
+          onFocus={() => onInputFocusChange(true)}
+          onBlur={() => onInputFocusChange(false)}
           onChangeText={(text) => {
             setTitle(text);
             if (titleError && text.trim()) setTitleError(false);
@@ -97,6 +102,8 @@ function PlanFormBody({
           label="Описание (опционально)"
           placeholder="Подробности, ссылка, вопросы к зачёту..."
           value={description}
+          onFocus={() => onInputFocusChange(true)}
+          onBlur={() => onInputFocusChange(false)}
           onChangeText={setDescription}
           multiline
           numberOfLines={3}
@@ -230,13 +237,58 @@ export function PlanFormSheet({
   onDismiss,
   onSave,
 }: PlanFormSheetProps) {
+  const [inputFocused, setInputFocused] = useState(false);
+  const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleInputFocusChange = useCallback((focused: boolean) => {
+    if (blurTimerRef.current) {
+      clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+    if (focused) {
+      setInputFocused(true);
+    } else {
+      // Short grace delay prevents dipping when switching between Title and Description
+      blurTimerRef.current = setTimeout(() => {
+        setInputFocused(false);
+      }, 90);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!visible) return;
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+      setInputFocused(false);
+    });
+    return () => {
+      hideSub.remove();
+      if (blurTimerRef.current) {
+        clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
+    };
+  }, [visible]);
+
   return (
-    <BottomSheetModal visible={visible} onDismiss={onDismiss} maxHeightPercent={92}>
+    <BottomSheetModal
+      visible={visible}
+      onDismiss={() => {
+        setInputFocused(false);
+        onDismiss();
+      }}
+      maxHeightPercent={92}
+      keyboardActive={visible && inputFocused}
+      keyboardLift={104}
+    >
       {visible ? (
         <PlanFormBody
           initialValues={initialValues}
           subjects={subjects}
-          onDismiss={onDismiss}
+          onInputFocusChange={handleInputFocusChange}
+          onDismiss={() => {
+            setInputFocused(false);
+            onDismiss();
+          }}
           onSave={onSave}
         />
       ) : null}

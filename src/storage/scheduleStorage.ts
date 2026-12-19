@@ -26,9 +26,13 @@ export async function saveScheduleCache(cache: ScheduleCache): Promise<void> {
   await AsyncStorage.setItem(STORAGE_KEYS.SCHEDULE_CACHE, JSON.stringify(cache));
 }
 
+export const COLLEGE_UNAVAILABLE_MESSAGE =
+  'Сайт колледжа недоступен. Попробуйте отключить VPN или добавить приложение в исключения.';
+
 export interface SyncScheduleResult {
   cache: ScheduleCache;
   isOffline: boolean;
+  isTimeout: boolean;
   errorMessage: string | null;
 }
 
@@ -60,14 +64,22 @@ export async function syncScheduleWithRollingCache(): Promise<SyncScheduleResult
     return {
       cache: updated,
       isOffline: false,
+      isTimeout: false,
       errorMessage: null,
     };
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Не удалось подключиться к серверу расписания';
+    const isTimeout =
+      err instanceof Error &&
+      (err.name === 'AbortError' || /timeout|timed out|abort/i.test(err.message));
+    const message = isTimeout
+      ? COLLEGE_UNAVAILABLE_MESSAGE
+      : err instanceof Error
+        ? err.message
+        : COLLEGE_UNAVAILABLE_MESSAGE;
     return {
       cache: existing,
       isOffline: true,
+      isTimeout,
       errorMessage: message,
     };
   }
