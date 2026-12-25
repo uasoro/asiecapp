@@ -1,12 +1,15 @@
-import * as cheerio from 'cheerio/slim';
 import type { Lesson } from '../types';
-import { ddmmyyyyToISO } from '../utils/dates';
+import { addDaysISO, ddmmyyyyToISO } from '../utils/dates';
 
+export const RAS_BASE_URL = 'https://services.asiec.ru/ras/';
+export const FILTER_GROUP_URL = 'https://services.asiec.ru/ras/filter_grup.php';
 export const SCHEDULE_URL = 'https://services.asiec.ru/ras/ras.php';
-export const GROUP_ID = '778a9e97-79b4-11f0-9fa9-c6fea011313f';
 export const GROUP_NAME = '9ССА251';
 
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 const REQUEST_TIMEOUT_MS = 15000;
+const MAX_RANGE_DAYS_INCLUSIVE = 14;
 
 function collapseSpaces(value: string): string {
   return value.replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
@@ -20,8 +23,18 @@ function makeSlug(value: string): string {
     .slice(0, 40);
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function toCleanString(value: unknown): string {
+  if (typeof value === 'string') return collapseSpaces(value);
+  if (value == null) return '';
+  return collapseSpaces(String(value));
+}
+
 /**
- * Parses `<div class="para-num">4 (13:20 - 14:40)</div>` into structured pair info.
+ * Parses `"3 (11:30 - 13:00)"` into structured pair info.
  */
 function parseParaInfo(rawText: string): {
   paraNumber: number;
@@ -57,81 +70,162 @@ function parseParaInfo(rawText: string): {
 }
 
 /**
- * Parses the HTML response returned by `https://services.asiec.ru/ras/ras.php`
- * into a date-indexed map `{ [dateISO]: Lesson[] }`.
+ * Reads a response header case-insensitively across RN Android/iOS and Node Headers implementations.
  */
-export function parseScheduleHtml(html: string): Record<string, Lesson[]> {
-  const $ = cheerio.load(html);
+export function getHeaderCaseInsensitive(headers: Headers, targetName: string): string | null {
+  const lower = targetName.toLowerCase();
+  const direct = headers.get(targetName) ?? headers.get(lower);
+  if (direct !== null) return direct;
+
+  let matched: string | null = null;
+  headers.forEach((value, key) => {
+    if (matched === null && key.toLowerCase() === lower) {
+      matched = value;
+    }
+  });
+  return matched;
+}
+
+/**
+ * Extracts the `RAS_VIEW` cookie value from `Set-Cookie` headers.
+ */
+export function extractRasViewCookie(headers: Headers): string | null {
+  const headersWithGetSetCookie = headers as Headers & {
+    getSetCookie?: () => string[];
+  };
+
+  if (typeof headersWithGetSetCookie.getSetCookie === 'function') {
+    const cookieList = headersWithGetSetCookie.getSetCookie();
+    for (const entry of cookieList) {
+      const match = entry.match(/(?:^|[,;\s])RAS_VIEW=([^;,\s]+)/i);
+      if (match?.[1]) return match[1];
+    }
+  }
+
+  const rawSetCookie = getHeaderCaseInsensitive(headers, 'set-cookie');
+  if (!rawSetCookie) return null;
+
+  const match = rawSetCookie.match(/(?:^|[,;\s])RAS_VIEW=([^;,\s]+)/i);
+  return match?.[1] ?? null;
+}
+
+/**
+ * Extracts the initial `ras-view` CSRF/session token from step 1 HTML.
+ */
+export function extractInitialRasViewToken(html: string): string | null {
+  const primaryMatch = html.match(/<meta\s+name="ras-view"\s+content="([^"]+)"/i);
+  if (primaryMatch?.[1]) return primaryMatch[1];
+
+  const fallbackMatch = html.match(
+    /<meta[^>]*name=["']ras-view["'][^>]*content=["']([^"']+)["'][^>]*>/i
+  );
+  if (fallbackMatch?.[1]) return fallbackMatch[1];
+
+  const reversedMatch = html.match(
+    /<meta[^>]*content=["']([^"']+)["'][^>]*name=["']ras-view["'][^>]*>/i
+  );
+  return reversedMatch?.[1] ?? null;
+}
+
+/**
+ * Extracts the session-specific `<option value="...">` ID for the given group name from step 2 HTML.
+ */
+export function extractGroupValue(html: string, groupName = GROUP_NAME): string | null {
+  const escaped = escapeRegExp(groupName);
+  const regex = new RegExp(
+    `<option[^>]*value="([^"]+)"[^>]*>[^<]*${escaped}[^<]*<\\/option>`,
+    'i'
+  );
+  const match = html.match(regex);
+  if (match?.[1]) return match[1];
+
+  const singleQuoteRegex = new RegExp(
+    `<option[^>]*value=["']([^"']+)["'][^>]*>[^<]*${escaped}[^<]*<\\/option>`,
+    'i'
+  );
+  return html.match(singleQuoteRegex)?.[1] ?? null;
+}
+
+/**
+ * Splits `[startDateISO, endDateISO]` into inclusive chunks of at most `maxDaysInclusive` days
+ * (API returns HTTP 422 for ranges longer than 14 days inclusive).
+ */
+export function splitDateRangeIntoChunks(
+  startDateISO: string,
+  endDateISO: string,
+  maxDaysInclusive = MAX_RANGE_DAYS_INCLUSIVE
+): { start: string; end: string }[] {
+  if (!startDateISO || !endDateISO || startDateISO > endDateISO) {
+    return [];
+  }
+
+  const maxDelta = Math.max(0, maxDaysInclusive - 1);
+  const chunks: { start: string; end: string }[] = [];
+  let cursor = startDateISO;
+
+  while (cursor <= endDateISO) {
+    const candidateEnd = addDaysISO(cursor, maxDelta);
+    const chunkEnd = candidateEnd <= endDateISO ? candidateEnd : endDateISO;
+    chunks.push({ start: cursor, end: chunkEnd });
+    cursor = addDaysISO(chunkEnd, 1);
+  }
+
+  return chunks;
+}
+
+/**
+ * Parses the JSON array-of-arrays returned by `https://services.asiec.ru/ras/ras.php`
+ * into a date-indexed map `{ [dateISO]: Lesson[] }`.
+ *
+ * Expected row format (8 strings):
+ * `[dateLabel, paraAndTime, subgroup, subject, group, teacher, room, building]`
+ */
+export function parseScheduleJson(payload: unknown): Record<string, Lesson[]> {
+  if (!Array.isArray(payload)) {
+    throw new Error('Некорректный формат ответа расписания (ожидался JSON-массив)');
+  }
+
   const days: Record<string, Lesson[]> = {};
   const idCounts = new Map<string, number>();
 
-  let rows = $('table.schedule-table tbody tr');
-  if (rows.length === 0) {
-    rows = $('table.schedule-table tr');
-  }
-
-  let currentDateISO: string | null = null;
-  let currentDayLabel = '';
-
-  rows.each((_, rowEl) => {
-    const $row = $(rowEl);
-
-    if ($row.hasClass('day-header')) {
-      const headerText = collapseSpaces($row.text());
-      const parsedISO = ddmmyyyyToISO(headerText);
-      if (parsedISO) {
-        currentDateISO = parsedISO;
-        currentDayLabel = headerText;
-        if (!days[currentDateISO]) {
-          days[currentDateISO] = [];
-        }
-      }
-      return;
+  for (const row of payload) {
+    if (!Array.isArray(row) || row.length < 4) {
+      continue;
     }
 
-    if (!currentDateISO) {
-      return;
+    const dayLabel = toCleanString(row[0]);
+    const dateISO = ddmmyyyyToISO(dayLabel);
+    if (!dateISO) {
+      continue;
     }
 
-    const cells = $row.find('td');
-    if (cells.length < 5) {
-      return;
-    }
-
-    const $td0 = cells.eq(0);
-    const $td1 = cells.eq(1);
-    const $td2 = cells.eq(2);
-    const $td3 = cells.eq(3);
-    const $td4 = cells.eq(4);
-
-    const paraRaw = $td0.find('.para-num').first().text() || $td0.clone().children('small').remove().end().text();
+    const paraRaw = toCleanString(row[1]);
     const { paraNumber, startTime, endTime, timeRange } = parseParaInfo(paraRaw);
-    const subgroup = collapseSpaces($td0.find('small').text());
 
-    const subjectCell = $td1.hasClass('subject-cell') ? $td1 : $td1.find('.subject-cell').first();
-    const subject = collapseSpaces((subjectCell.length ? subjectCell : $td1).text());
+    const subgroup = toCleanString(row[2]);
+    const subject = toCleanString(row[3]);
     if (!subject) {
-      return;
+      continue;
     }
 
-    const group = collapseSpaces($td2.text()) || GROUP_NAME;
-    const teacher = collapseSpaces($td3.text());
+    const group = toCleanString(row[4]) || GROUP_NAME;
+    const teacher = toCleanString(row[5]);
+    const room = toCleanString(row[6]);
+    const building = toCleanString(row[7]);
 
-    const strongRoom = collapseSpaces($td4.find('strong').first().text());
-    const building = collapseSpaces($td4.find('small').first().text());
-    const room =
-      strongRoom ||
-      collapseSpaces($td4.clone().children('small').remove().end().text());
+    if (!days[dateISO]) {
+      days[dateISO] = [];
+    }
 
-    const baseId = `${currentDateISO}__p${paraNumber}__${makeSlug(subject)}__${makeSlug(subgroup || 'all')}`;
+    const baseId = `${dateISO}__p${paraNumber}__${makeSlug(subject)}__${makeSlug(subgroup || 'all')}`;
     const seenCount = idCounts.get(baseId) ?? 0;
     idCounts.set(baseId, seenCount + 1);
     const id = seenCount === 0 ? baseId : `${baseId}__${seenCount + 1}`;
 
-    days[currentDateISO].push({
+    days[dateISO].push({
       id,
-      dateISO: currentDateISO,
-      dayLabel: currentDayLabel,
+      dateISO,
+      dayLabel,
       paraNumber,
       startTime,
       endTime,
@@ -143,57 +237,189 @@ export function parseScheduleHtml(html: string): Record<string, Lesson[]> {
       room,
       building,
     });
-  });
+  }
 
   return days;
 }
 
-/**
- * Fetches raw HTML schedule for group 9ССА251 in [startDateISO, endDateISO].
- */
-export async function fetchScheduleHtml(
-  startDateISO: string,
-  endDateISO: string
-): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+function mergeParsedDays(
+  target: Record<string, Lesson[]>,
+  incoming: Record<string, Lesson[]>
+): void {
+  const existingIds = new Set<string>();
+  for (const lessons of Object.values(target)) {
+    for (const lesson of lessons) {
+      existingIds.add(lesson.id);
+    }
+  }
 
-  const formBody =
-    `dostup=true` +
-    `&gruppa=${encodeURIComponent(GROUP_ID)}` +
-    `&prepod=` +
-    `&auditoria=` +
-    `&calendar=${encodeURIComponent(startDateISO)}` +
-    `&calendar2=${encodeURIComponent(endDateISO)}` +
-    `&ras=GRUP`;
+  for (const [dateISO, lessons] of Object.entries(incoming)) {
+    if (!target[dateISO]) {
+      target[dateISO] = [];
+    }
+    for (const lesson of lessons) {
+      if (existingIds.has(lesson.id)) {
+        continue;
+      }
+      existingIds.add(lesson.id);
+      target[dateISO].push(lesson);
+    }
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(SCHEDULE_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'X-Requested-With': 'XMLHttpRequest',
-        Origin: 'https://services.asiec.ru',
-        Referer: 'https://services.asiec.ru/ras/',
-      },
-      body: formBody,
+    return await fetch(url, {
+      ...init,
       signal: controller.signal,
     });
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    return await response.text();
   } finally {
     clearTimeout(timer);
   }
 }
 
+function buildAjaxHeaders(rasViewToken: string, rasViewCookie: string, accept?: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    'User-Agent': BROWSER_USER_AGENT,
+    'X-Ras-View': rasViewToken,
+    'X-Requested-With': 'XMLHttpRequest',
+    Origin: 'https://services.asiec.ru',
+    Referer: RAS_BASE_URL,
+    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+    Cookie: `RAS_VIEW=${rasViewCookie}`,
+  };
+  if (accept) {
+    headers.Accept = accept;
+  }
+  return headers;
+}
+
+/**
+ * Fetches and parses the schedule for group 9ССА251 using the 3-step session protocol:
+ * 1. GET  /ras/            -> extract `RAS_VIEW` cookie and initial `ras-view` meta token
+ * 2. POST /ras/filter_grup.php -> refresh `X-Ras-View` token and extract session group ID
+ * 3. POST /ras/ras.php     -> fetch JSON schedule in <= 14-day chunks
+ */
 export async function fetchParsedSchedule(
   startDateISO: string,
   endDateISO: string
 ): Promise<Record<string, Lesson[]>> {
-  const html = await fetchScheduleHtml(startDateISO, endDateISO);
-  return parseScheduleHtml(html);
+  const chunks = splitDateRangeIntoChunks(startDateISO, endDateISO, MAX_RANGE_DAYS_INCLUSIVE);
+  if (chunks.length === 0) {
+    return {};
+  }
+
+  // Step 1: Initial GET to obtain RAS_VIEW cookie and starting ras-view token
+  const initRes = await fetchWithTimeout(RAS_BASE_URL, {
+    method: 'GET',
+    credentials: 'omit',
+    headers: {
+      'User-Agent': BROWSER_USER_AGENT,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    },
+  });
+
+  if (!initRes.ok) {
+    throw new Error(`HTTP ${initRes.status} на /ras/`);
+  }
+
+  let rasViewCookie = extractRasViewCookie(initRes.headers);
+  const initHtml = await initRes.text();
+  let rasViewToken =
+    extractInitialRasViewToken(initHtml) ??
+    getHeaderCaseInsensitive(initRes.headers, 'x-ras-view');
+
+  if (!rasViewCookie) {
+    throw new Error('Не удалось получить cookie RAS_VIEW от сервера расписания');
+  }
+  if (!rasViewToken) {
+    throw new Error('Не удалось получить токен ras-view от сервера расписания');
+  }
+
+  // Step 2: Load group list for the session and refresh X-Ras-View token
+  const filterRes = await fetchWithTimeout(FILTER_GROUP_URL, {
+    method: 'POST',
+    credentials: 'omit',
+    headers: buildAjaxHeaders(rasViewToken, rasViewCookie),
+    body: 'ras=grup&proof=',
+  });
+
+  if (!filterRes.ok) {
+    throw new Error(`HTTP ${filterRes.status} на filter_grup.php`);
+  }
+
+  const updatedCookieStep2 = extractRasViewCookie(filterRes.headers);
+  if (updatedCookieStep2) {
+    rasViewCookie = updatedCookieStep2;
+  }
+
+  const updatedTokenStep2 = getHeaderCaseInsensitive(filterRes.headers, 'x-ras-view');
+  if (updatedTokenStep2) {
+    rasViewToken = updatedTokenStep2;
+  }
+
+  const filterHtml = await filterRes.text();
+  const groupId = extractGroupValue(filterHtml, GROUP_NAME);
+  if (!groupId) {
+    throw new Error(`Группа ${GROUP_NAME} не найдена в ответе filter_grup.php`);
+  }
+
+  // Step 3: Fetch schedule JSON in chunks of at most 14 days inclusive
+  const resultDays: Record<string, Lesson[]> = {};
+
+  for (const chunk of chunks) {
+    const formBody =
+      `gruppa=${encodeURIComponent(groupId)}` +
+      `&prepod=` +
+      `&auditoria=` +
+      `&calendar=${encodeURIComponent(chunk.start)}` +
+      `&calendar2=${encodeURIComponent(chunk.end)}` +
+      `&ras=GRUP` +
+      `&proof=`;
+
+    const rasRes = await fetchWithTimeout(SCHEDULE_URL, {
+      method: 'POST',
+      credentials: 'omit',
+      headers: buildAjaxHeaders(
+        rasViewToken,
+        rasViewCookie,
+        'application/json, text/javascript, */*; q=0.01'
+      ),
+      body: formBody,
+    });
+
+    if (!rasRes.ok) {
+      throw new Error(`HTTP ${rasRes.status} на ras.php (${chunk.start}..${chunk.end})`);
+    }
+
+    const rotatedCookie = extractRasViewCookie(rasRes.headers);
+    if (rotatedCookie) {
+      rasViewCookie = rotatedCookie;
+    }
+
+    const rotatedToken = getHeaderCaseInsensitive(rasRes.headers, 'x-ras-view');
+    if (rotatedToken) {
+      rasViewToken = rotatedToken;
+    }
+
+    const rawText = await rasRes.text();
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      throw new Error('Сервер расписания вернул некорректный JSON');
+    }
+
+    const chunkDays = parseScheduleJson(parsedJson);
+    mergeParsedDays(resultDays, chunkDays);
+  }
+
+  return resultDays;
 }
