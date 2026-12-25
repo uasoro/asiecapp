@@ -1,4 +1,4 @@
-import type { Lesson } from '../types';
+import type { Lesson, ScheduleChunk } from '../types';
 import { addDaysISO, ddmmyyyyToISO } from '../utils/dates';
 
 export const RAS_BASE_URL = 'https://services.asiec.ru/ras/';
@@ -10,6 +10,36 @@ const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 const REQUEST_TIMEOUT_MS = 15000;
 const MAX_RANGE_DAYS_INCLUSIVE = 14;
+export const DEFAULT_CHUNK_DELAY_MS = 1200;
+const DEFAULT_RATE_LIMIT_RETRY_MS = 3000;
+const MAX_RETRY_AFTER_MS = 10000;
+
+export class ScheduleHttpError extends Error {
+  status: number;
+  retryAfterMs: number | null;
+
+  constructor(message: string, status: number, retryAfterMs: number | null = null) {
+    super(message);
+    this.name = 'ScheduleHttpError';
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseRetryAfterMs(headers: Headers): number | null {
+  const raw = getHeaderCaseInsensitive(headers, 'retry-after');
+  if (!raw) return null;
+  const seconds = Number.parseInt(raw.trim(), 10);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS);
+  }
+  return null;
+}
 
 function collapseSpaces(value: string): string {
   return value.replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
@@ -285,7 +315,11 @@ async function fetchWithTimeout(
   }
 }
 
-function buildAjaxHeaders(rasViewToken: string, rasViewCookie: string, accept?: string): Record<string, string> {
+function buildAjaxHeaders(
+  rasViewToken: string,
+  rasViewCookie: string,
+  accept?: string
+): Record<string, string> {
   const headers: Record<string, string> = {
     'User-Agent': BROWSER_USER_AGENT,
     'X-Ras-View': rasViewToken,
@@ -301,19 +335,53 @@ function buildAjaxHeaders(rasViewToken: string, rasViewCookie: string, accept?: 
   return headers;
 }
 
+export interface FetchChunksOptions {
+  /** Called immediately after each chunk succeeds so data can be saved incrementally. */
+  onChunkLoaded?: (
+    chunk: ScheduleChunk,
+    chunkDays: Record<string, Lesson[]>
+  ) => Promise<void> | void;
+  /** Delay between sequential chunk requests (defaults to 1200ms to avoid HTTP 429). */
+  delayMs?: number;
+  /** Number of retries per chunk when HTTP 429 is returned (defaults to 1). */
+  maxRateLimitRetries?: number;
+  /** Backoff delay used when HTTP 429 response lacks a Retry-After header. */
+  rateLimitBackoffMs?: number;
+}
+
+export interface FetchChunksResult {
+  days: Record<string, Lesson[]>;
+  succeededChunks: ScheduleChunk[];
+  failedChunks: ScheduleChunk[];
+  lastError: Error | null;
+  rateLimited: boolean;
+}
+
 /**
- * Fetches and parses the schedule for group 9ССА251 using the 3-step session protocol:
- * 1. GET  /ras/            -> extract `RAS_VIEW` cookie and initial `ras-view` meta token
- * 2. POST /ras/filter_grup.php -> refresh `X-Ras-View` token and extract session group ID
- * 3. POST /ras/ras.php     -> fetch JSON schedule in <= 14-day chunks
+ * Fetches an ordered list of <=14-day chunks within a single 3-step session:
+ * - Saves each chunk immediately via `onChunkLoaded`.
+ * - Spaces requests politely and backs off on HTTP 429.
+ * - Stops early on HTTP 429 / network failure and returns remaining chunks in `failedChunks`.
  */
-export async function fetchParsedSchedule(
-  startDateISO: string,
-  endDateISO: string
-): Promise<Record<string, Lesson[]>> {
-  const chunks = splitDateRangeIntoChunks(startDateISO, endDateISO, MAX_RANGE_DAYS_INCLUSIVE);
+export async function fetchScheduleChunks(
+  chunks: ScheduleChunk[],
+  options: FetchChunksOptions = {}
+): Promise<FetchChunksResult> {
+  const {
+    onChunkLoaded,
+    delayMs = DEFAULT_CHUNK_DELAY_MS,
+    maxRateLimitRetries = 1,
+    rateLimitBackoffMs = DEFAULT_RATE_LIMIT_RETRY_MS,
+  } = options;
+
   if (chunks.length === 0) {
-    return {};
+    return {
+      days: {},
+      succeededChunks: [],
+      failedChunks: [],
+      lastError: null,
+      rateLimited: false,
+    };
   }
 
   // Step 1: Initial GET to obtain RAS_VIEW cookie and starting ras-view token
@@ -327,7 +395,11 @@ export async function fetchParsedSchedule(
   });
 
   if (!initRes.ok) {
-    throw new Error(`HTTP ${initRes.status} на /ras/`);
+    throw new ScheduleHttpError(
+      `HTTP ${initRes.status} на /ras/`,
+      initRes.status,
+      parseRetryAfterMs(initRes.headers)
+    );
   }
 
   let rasViewCookie = extractRasViewCookie(initRes.headers);
@@ -352,7 +424,11 @@ export async function fetchParsedSchedule(
   });
 
   if (!filterRes.ok) {
-    throw new Error(`HTTP ${filterRes.status} на filter_grup.php`);
+    throw new ScheduleHttpError(
+      `HTTP ${filterRes.status} на filter_grup.php`,
+      filterRes.status,
+      parseRetryAfterMs(filterRes.headers)
+    );
   }
 
   const updatedCookieStep2 = extractRasViewCookie(filterRes.headers);
@@ -371,10 +447,19 @@ export async function fetchParsedSchedule(
     throw new Error(`Группа ${GROUP_NAME} не найдена в ответе filter_grup.php`);
   }
 
-  // Step 3: Fetch schedule JSON in chunks of at most 14 days inclusive
+  // Step 3: Fetch each <= 14-day chunk sequentially, saving progress after every chunk
   const resultDays: Record<string, Lesson[]> = {};
+  const succeededChunks: ScheduleChunk[] = [];
+  const failedChunks: ScheduleChunk[] = [];
+  let lastError: Error | null = null;
+  let rateLimited = false;
 
-  for (const chunk of chunks) {
+  for (let i = 0; i < chunks.length; i += 1) {
+    const chunk = chunks[i];
+    if (i > 0 && delayMs > 0) {
+      await sleep(delayMs);
+    }
+
     const formBody =
       `gruppa=${encodeURIComponent(groupId)}` +
       `&prepod=` +
@@ -384,42 +469,114 @@ export async function fetchParsedSchedule(
       `&ras=GRUP` +
       `&proof=`;
 
-    const rasRes = await fetchWithTimeout(SCHEDULE_URL, {
-      method: 'POST',
-      credentials: 'omit',
-      headers: buildAjaxHeaders(
-        rasViewToken,
-        rasViewCookie,
-        'application/json, text/javascript, */*; q=0.01'
-      ),
-      body: formBody,
-    });
+    let chunkDays: Record<string, Lesson[]> | null = null;
+    let chunkError: Error | null = null;
+    let chunkRateLimited = false;
 
-    if (!rasRes.ok) {
-      throw new Error(`HTTP ${rasRes.status} на ras.php (${chunk.start}..${chunk.end})`);
+    for (let attempt = 0; attempt <= maxRateLimitRetries; attempt += 1) {
+      try {
+        const rasRes = await fetchWithTimeout(SCHEDULE_URL, {
+          method: 'POST',
+          credentials: 'omit',
+          headers: buildAjaxHeaders(
+            rasViewToken,
+            rasViewCookie,
+            'application/json, text/javascript, */*; q=0.01'
+          ),
+          body: formBody,
+        });
+
+        const rotatedCookie = extractRasViewCookie(rasRes.headers);
+        if (rotatedCookie) {
+          rasViewCookie = rotatedCookie;
+        }
+        const rotatedToken = getHeaderCaseInsensitive(rasRes.headers, 'x-ras-view');
+        if (rotatedToken) {
+          rasViewToken = rotatedToken;
+        }
+
+        if (!rasRes.ok) {
+          const retryAfterMs = parseRetryAfterMs(rasRes.headers);
+          if (rasRes.status === 429 && attempt < maxRateLimitRetries) {
+            await sleep(retryAfterMs ?? rateLimitBackoffMs);
+            continue;
+          }
+          chunkRateLimited = rasRes.status === 429;
+          throw new ScheduleHttpError(
+            `HTTP ${rasRes.status} на ras.php (${chunk.start}..${chunk.end})`,
+            rasRes.status,
+            retryAfterMs
+          );
+        }
+
+        const rawText = await rasRes.text();
+        let parsedJson: unknown;
+        try {
+          parsedJson = JSON.parse(rawText);
+        } catch {
+          throw new Error('Сервер расписания вернул некорректный JSON');
+        }
+
+        chunkDays = parseScheduleJson(parsedJson);
+        chunkError = null;
+        break;
+      } catch (err) {
+        chunkError = err instanceof Error ? err : new Error(String(err));
+        break;
+      }
     }
 
-    const rotatedCookie = extractRasViewCookie(rasRes.headers);
-    if (rotatedCookie) {
-      rasViewCookie = rotatedCookie;
+    if (chunkDays !== null) {
+      succeededChunks.push(chunk);
+      mergeParsedDays(resultDays, chunkDays);
+      if (onChunkLoaded) {
+        await onChunkLoaded(chunk, chunkDays);
+      }
+      continue;
     }
 
-    const rotatedToken = getHeaderCaseInsensitive(rasRes.headers, 'x-ras-view');
-    if (rotatedToken) {
-      rasViewToken = rotatedToken;
+    lastError = chunkError;
+    if (chunkRateLimited) {
+      rateLimited = true;
+      // Stop immediately on 429 and queue this + all remaining chunks for later retry
+      failedChunks.push(...chunks.slice(i));
+      break;
     }
 
-    const rawText = await rasRes.text();
-    let parsedJson: unknown;
-    try {
-      parsedJson = JSON.parse(rawText);
-    } catch {
-      throw new Error('Сервер расписания вернул некорректный JSON');
+    const isFatalNetworkError =
+      chunkError !== null &&
+      (chunkError.name === 'AbortError' ||
+        (chunkError.name !== 'ScheduleHttpError' && /fetch failed|network/i.test(chunkError.message)));
+
+    if (isFatalNetworkError) {
+      failedChunks.push(...chunks.slice(i));
+      break;
     }
 
-    const chunkDays = parseScheduleJson(parsedJson);
-    mergeParsedDays(resultDays, chunkDays);
+    failedChunks.push(chunk);
   }
 
-  return resultDays;
+  return {
+    days: resultDays,
+    succeededChunks,
+    failedChunks,
+    lastError,
+    rateLimited,
+  };
+}
+
+/**
+ * Convenience wrapper for fetching a single date range.
+ */
+export async function fetchParsedSchedule(
+  startDateISO: string,
+  endDateISO: string,
+  options?: FetchChunksOptions
+): Promise<Record<string, Lesson[]>> {
+  const chunks = splitDateRangeIntoChunks(startDateISO, endDateISO, MAX_RANGE_DAYS_INCLUSIVE);
+  const result = await fetchScheduleChunks(chunks, options);
+  if (result.failedChunks.length > 0 && result.lastError) {
+    throw result.lastError;
+  }
+  return result.days;
 }

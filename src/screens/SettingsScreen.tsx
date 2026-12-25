@@ -1,7 +1,7 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import React, { useState } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Image, Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import {
   Button,
   Chip,
@@ -12,12 +12,16 @@ import {
   Text,
 } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { isDynamicIconSupported, setNativeAppIcon } from '../../modules/dynamic-icon';
+import { AppIconPickerDialog } from '../components/AppIconPickerDialog';
 import { MD3Switch } from '../components/MD3Switch';
 import { TimePickerDialog } from '../components/TimePickerDialog';
+import { getAppIconMeta } from '../constants/appIcons';
 import { APP_VERSION, GITHUB_REPO_URL } from '../constants/version';
 import { useAppContext } from '../context/AppContext';
 import { COLOR_PRESETS, RADIUS, SPACING } from '../theme/presets';
 import type {
+  AppIconId,
   BeforeLessonMinutes,
   ColorPresetId,
   DailyNotificationMode,
@@ -46,12 +50,36 @@ export function SettingsScreen() {
   } = useAppContext();
 
   const [timeTarget, setTimeTarget] = useState<TimeTarget>(null);
+  const [iconPickerVisible, setIconPickerVisible] = useState(false);
   const [snackbarMsg, setSnackbarMsg] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<'export' | 'import' | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
 
   const showToast = (msg: string) => setSnackbarMsg(msg);
+
+  const handleSelectAppIcon = async (iconId: AppIconId) => {
+    setIconPickerVisible(false);
+    if (iconId === settings.appIcon) return;
+
+    const meta = getAppIconMeta(iconId);
+    await updateSettings((prev) => ({
+      ...prev,
+      appIcon: iconId,
+    }));
+
+    if (!isDynamicIconSupported()) {
+      showToast('Смена иконки на экране работает в установленном APK');
+      return;
+    }
+
+    try {
+      await setNativeAppIcon(iconId);
+      showToast(`Иконка изменена: ${meta.label}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Не удалось сменить иконку');
+    }
+  };
 
   const openExternalUrl = async (url: string) => {
     try {
@@ -139,6 +167,8 @@ export function SettingsScreen() {
   };
 
   const cachedDaysCount = Object.keys(scheduleCache.days).length;
+  const pendingChunksCount = scheduleCache.pendingChunks?.length ?? 0;
+  const activeIconMeta = getAppIconMeta(settings.appIcon);
 
   return (
     <View
@@ -235,6 +265,36 @@ export function SettingsScreen() {
               })}
             </View>
           </View>
+
+          <Divider style={styles.divider} />
+
+          <Pressable
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setIconPickerVisible(true);
+            }}
+            style={styles.iconRow}
+            accessibilityRole="button"
+            accessibilityLabel="Выбрать иконку приложения"
+          >
+            <Text variant="labelLarge" style={styles.colorLabel}>
+              Иконка
+            </Text>
+            <View style={styles.iconRowRight}>
+              <Image source={activeIconMeta.source} style={styles.iconPreview} />
+              <Text
+                variant="bodyMedium"
+                style={{ color: theme.colors.onSurfaceVariant }}
+              >
+                {activeIconMeta.label}
+              </Text>
+              <MaterialCommunityIcons
+                name="chevron-right"
+                size={20}
+                color={theme.colors.onSurfaceVariant}
+              />
+            </View>
+          </Pressable>
         </Surface>
 
         {/* Notifications */}
@@ -400,6 +460,9 @@ export function SettingsScreen() {
               style={{ color: theme.colors.onSurfaceVariant }}
             >
               Дней в локальном кэше: {cachedDaysCount}
+              {pendingChunksCount > 0
+                ? ` · в очереди: ${pendingChunksCount}`
+                : ''}
             </Text>
           </View>
 
@@ -574,6 +637,13 @@ export function SettingsScreen() {
         </Text>
       </ScrollView>
 
+      <AppIconPickerDialog
+        visible={iconPickerVisible}
+        selectedIcon={settings.appIcon}
+        onDismiss={() => setIconPickerVisible(false)}
+        onSelectIcon={(iconId) => void handleSelectAppIcon(iconId)}
+      />
+
       <TimePickerDialog
         visible={timeTarget !== null}
         title={getDialogTitle()}
@@ -650,6 +720,22 @@ const styles = StyleSheet.create({
     width: 22,
     height: 22,
     borderRadius: 11,
+  },
+  iconRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 4,
+  },
+  iconRowRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.xs,
+  },
+  iconPreview: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
   },
   switchRow: {
     flexDirection: 'row',

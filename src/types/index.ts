@@ -27,13 +27,22 @@ export interface Lesson {
   building: string;
 }
 
+export interface ScheduleChunk {
+  start: string;
+  end: string;
+  /** True for past-archive backfill chunks (< today) that must not overwrite existing archived days */
+  backfillPast?: boolean;
+}
+
 export interface ScheduleCache {
   /** Map from YYYY-MM-DD to parsed lessons for that day */
   days: Record<string, Lesson[]>;
   /** ISO timestamp of last successful network sync */
   lastUpdatedISO: string | null;
-  /** Whether initial -30..+60 day backfill was completed */
+  /** Whether initial backfill was completed (at least one chunk persisted) */
   initialized: boolean;
+  /** Queued date chunks to retry on the next sync (e.g. after HTTP 429 or network error) */
+  pendingChunks?: ScheduleChunk[];
 }
 
 export type PlanCategory = 'debt' | 'homework' | 'plan';
@@ -59,6 +68,16 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type ColorPresetId = 'ocean' | 'sage' | 'lavender' | 'amber' | 'graphite';
 
+export type AppIconId =
+  | 'dark'
+  | 'light'
+  | 'newyear'
+  | 'amethyst'
+  | 'sunset'
+  | 'space'
+  | 'ice'
+  | 'google';
+
 export type DailyNotificationMode = 'off' | 'once' | 'twice';
 
 export type BeforeLessonMinutes = 0 | 5 | 10 | 15 | 20;
@@ -80,6 +99,7 @@ export interface NotificationSettings {
 export interface AppSettings {
   themeMode: ThemeMode;
   colorPreset: ColorPresetId;
+  appIcon: AppIconId;
   notifications: NotificationSettings;
 }
 

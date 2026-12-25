@@ -5,10 +5,15 @@ import {
   extractInitialRasViewToken,
   extractRasViewCookie,
   fetchParsedSchedule,
+  fetchScheduleChunks,
   parseScheduleJson,
   splitDateRangeIntoChunks,
 } from './parser';
-import { mergeRollingCache } from '../storage/rollingCache';
+import {
+  buildInitialSyncChunks,
+  mergeChunkIntoCache,
+  mergeRollingCache,
+} from '../storage/rollingCache';
 import { compareVersions } from '../utils/updates';
 import type { ScheduleCache } from '../types';
 
@@ -234,6 +239,100 @@ test('mergeRollingCache preserves past archive and overwrites current/future day
   assert.equal(merged.days['2026-12-25'][0].subject, 'МДК.01.02 Прикладное программирование');
   assert.equal(merged.days['2026-12-26'][0].subject, 'Обновлённые базы данных');
   assert.equal(merged.days['2026-12-27'], undefined);
+});
+
+test('buildInitialSyncChunks loads 14 past days first, then 30 days ahead in <=14-day chunks', () => {
+  const chunks = buildInitialSyncChunks('2026-12-25');
+  assert.equal(chunks.length, 4);
+  assert.deepEqual(chunks[0], {
+    start: '2026-12-11',
+    end: '2026-12-24',
+    backfillPast: true,
+  });
+  assert.deepEqual(chunks[1], { start: '2026-12-25', end: '2027-01-07' });
+  assert.deepEqual(chunks[2], { start: '2027-01-08', end: '2027-01-21' });
+  assert.deepEqual(chunks[3], { start: '2027-01-22', end: '2027-01-24' });
+});
+
+test('fetchScheduleChunks saves succeeded chunks and queues remaining chunks on HTTP 429', async () => {
+  const originalFetch = globalThis.fetch;
+  let rasCalls = 0;
+  const savedSnapshots: string[] = [];
+
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith('/ras/')) {
+      return new Response('<meta name="ras-view" content="t1">', {
+        status: 200,
+        headers: { 'set-cookie': 'RAS_VIEW=c1; Path=/' },
+      });
+    }
+    if (url.endsWith('/ras/filter_grup.php')) {
+      return new Response('<option value="g1">9ССА251</option>', {
+        status: 200,
+        headers: { 'x-ras-view': 't2' },
+      });
+    }
+    rasCalls += 1;
+    if (rasCalls === 1) {
+      return new Response(JSON.stringify([SAMPLE_JSON_ROWS[0]]), { status: 200 });
+    }
+    // Chunk 2 hits 429 both on initial attempt and on retry
+    return new Response('Too Many Requests', { status: 429 });
+  }) as typeof fetch;
+
+  try {
+    const chunks = buildInitialSyncChunks('2026-12-25');
+    const result = await fetchScheduleChunks(chunks, {
+      delayMs: 0,
+      maxRateLimitRetries: 1,
+      rateLimitBackoffMs: 0,
+      onChunkLoaded: (chunk) => {
+        savedSnapshots.push(`${chunk.start}..${chunk.end}`);
+      },
+    });
+
+    assert.equal(result.rateLimited, true);
+    assert.equal(result.succeededChunks.length, 1);
+    assert.deepEqual(savedSnapshots, ['2026-12-11..2026-12-24']);
+    // Chunk 2 + unfetched chunks 3 and 4 must be queued
+    assert.equal(result.failedChunks.length, 3);
+    assert.equal(result.failedChunks[0].start, '2026-12-25');
+    assert.equal(result.failedChunks[2].end, '2027-01-24');
+    assert.equal(result.days['2026-12-25'].length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('mergeChunkIntoCache preserves archive, updates only target chunk, and clears queue entry', () => {
+  const initialDays = parseScheduleJson(SAMPLE_JSON_ROWS);
+  const existing: ScheduleCache = {
+    initialized: true,
+    lastUpdatedISO: '2026-12-25T10:00:00.000Z',
+    days: {
+      '2026-12-25': initialDays['2026-12-25'], // past day
+      '2026-12-26': initialDays['2026-12-26'], // inside chunk
+      '2027-01-15': initialDays['2026-12-26'], // outside chunk -> untouched
+    },
+    pendingChunks: [
+      { start: '2026-12-26', end: '2027-01-08' },
+      { start: '2027-01-09', end: '2027-01-22' },
+    ],
+  };
+
+  const merged = mergeChunkIntoCache(
+    existing,
+    { start: '2026-12-26', end: '2027-01-08' },
+    {}, // chunk returned empty -> clears 2026-12-26 only
+    '2026-12-26',
+    '2026-12-26T12:00:00.000Z'
+  );
+
+  assert.equal(merged.days['2026-12-25'].length, 2);
+  assert.equal(merged.days['2026-12-26'], undefined);
+  assert.equal(merged.days['2027-01-15'].length, 1);
+  assert.deepEqual(merged.pendingChunks, [{ start: '2027-01-09', end: '2027-01-22' }]);
 });
 
 test('compareVersions handles v-prefixes and multi-digit segments', () => {

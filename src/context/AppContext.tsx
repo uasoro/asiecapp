@@ -5,6 +5,7 @@ import {
   COLLEGE_UNAVAILABLE_MESSAGE,
   getDistinctSubjectsFromCache,
   loadScheduleCache,
+  RATE_LIMIT_MESSAGE,
   syncScheduleWithRollingCache,
 } from '../storage/scheduleStorage';
 import {
@@ -87,16 +88,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshSchedule = useCallback(async () => {
     setIsSyncing(true);
     try {
-      const result = await syncScheduleWithRollingCache();
+      const result = await syncScheduleWithRollingCache((partialCache) => {
+        setScheduleCache(partialCache);
+      });
       setScheduleCache(result.cache);
       setIsOffline(result.isOffline);
       setSyncError(result.errorMessage);
-      if (result.isOffline) {
+      if (result.isRateLimited) {
+        setSyncWarningMessage(RATE_LIMIT_MESSAGE);
+      } else if (result.isOffline) {
         setSyncWarningMessage(COLLEGE_UNAVAILABLE_MESSAGE);
       } else {
         setSyncWarningMessage(null);
       }
-      return { ok: !result.isOffline, error: result.errorMessage };
+      return { ok: !result.isOffline && !result.isRateLimited, error: result.errorMessage };
     } finally {
       setIsSyncing(false);
     }

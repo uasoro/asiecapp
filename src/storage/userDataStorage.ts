@@ -5,6 +5,7 @@ import { STORAGE_KEYS } from './keys';
 export const DEFAULT_SETTINGS: AppSettings = {
   themeMode: 'system',
   colorPreset: 'ocean',
+  appIcon: 'light',
   notifications: {
     enabled: false,
     dailyMode: 'off',
@@ -57,6 +58,7 @@ export async function loadSettings(): Promise<AppSettings> {
     return {
       themeMode: parsed.themeMode ?? DEFAULT_SETTINGS.themeMode,
       colorPreset: parsed.colorPreset ?? DEFAULT_SETTINGS.colorPreset,
+      appIcon: parsed.appIcon ?? DEFAULT_SETTINGS.appIcon,
       notifications: {
         ...DEFAULT_SETTINGS.notifications,
         ...(parsed.notifications ?? {}),

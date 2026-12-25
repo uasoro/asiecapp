@@ -9,14 +9,14 @@ An Android app for viewing college class schedules and tracking coursework tasks
 
 <p align="left">
   <img alt="Platform" src="https://img.shields.io/badge/Android-APK-3DDC84?style=flat-square&logo=android&logoColor=white" />
-  <img alt="Version" src="https://img.shields.io/badge/release-v0.2.3-1B6EF3?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/release-v0.2.4-1B6EF3?style=flat-square" />
   <img alt="Expo" src="https://img.shields.io/badge/Expo-SDK%2058-000020?style=flat-square&logo=expo&logoColor=white" />
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white" />
 </p>
 
 ## Download
 
-1. Go to the release page: **[v0.2.3 on GitHub Releases](https://github.com/uasoro/asiecapp/releases/tag/v0.2.3)**.
+1. Go to the release page: **[v0.2.4 on GitHub Releases](https://github.com/uasoro/asiecapp/releases/tag/v0.2.4)**.
 2. Download the **`.apk`** file.
 3. Open it on your Android device and confirm installation.
 

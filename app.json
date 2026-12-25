@@ -3,9 +3,9 @@
     "name": "asiecapp",
     "slug": "asiecapp",
     "scheme": "asiecapp",
-    "version": "0.2.3",
+    "version": "0.2.4",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/icons/light.png",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true
@@ -23,11 +23,13 @@
       [
         "expo-notifications",
         {
+          "icon": "./assets/notification-icon.png",
           "color": "#0061A4"
         }
       ],
       "expo-document-picker",
-      "./plugins/withArm64Only"
+      "./plugins/withArm64Only",
+      "./plugins/withDynamicIcons"
     ],
     "extra": {
       "router": {
